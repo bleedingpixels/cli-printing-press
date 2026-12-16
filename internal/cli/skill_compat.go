@@ -24,7 +24,7 @@ const MinSkillVersion = "3.0.0"
 
 const (
 	printingPressSkillName = "printing-press"
-	skillsReinstallHint    = "curl -fsSL https://raw.githubusercontent.com/mvanhorn/cli-printing-press/main/scripts/install.sh | bash -s -- --skills-only"
+	skillsReinstallHint    = "git clone --depth 1 https://github.com/bleedingpixels/cli-printing-press.git && bash cli-printing-press/scripts/install.sh --skills-only"
 	skillStatusStale       = "stale"
 	skillStatusCurrent     = "current"
 	skillStatusMissing     = "missing"

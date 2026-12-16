@@ -25,9 +25,34 @@ Options:
 
 The confirmation is non-optional — wrong-file selection ingests friction from the wrong session and ships PRs for bugs the user never hit.
 
+## Mandatory Pre-Read Local Scrub
+
+**CRITICAL:** Never read raw session transcripts directly into model context. Confirmed session `.jsonl` files frequently contain hand-rolled `curl` commands with live `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key` headers, bearer tokens, or query parameters (`api_key`, `token`, `secret`). Run this deterministic local scrubber FIRST to write a `chmod 600` redacted copy, read ONLY `$SCRUBBED_TRANSCRIPT`, never copy raw secret payloads into findings, and delete `$SCRUBBED_TRANSCRIPT` when extraction finishes:
+
+```bash
+umask 077
+SCRUBBED_TRANSCRIPT=$(mktemp "${TMPDIR:-/tmp}/amend-transcript.XXXXXX.jsonl")
+chmod 600 "$SCRUBBED_TRANSCRIPT"
+python3 - "$TRANSCRIPT_PATH" "$SCRUBBED_TRANSCRIPT" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+patterns = [
+    (re.compile(r'(?i)\b(authorization|x-api-key|x-auth-token|cookie|set-cookie)\s*[:=]\s*("[^"]*"|\x27[^\x27]*\x27|[^\s,;"\x27\\]+)'), r'\1: [REDACTED]'),
+    (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}'), 'Bearer [REDACTED]'),
+    (re.compile(r'(?i)([?&](?:api_key|apikey|token|access_token|secret|key|auth)=)[^&\s"\x27]+'), r'\1[REDACTED]'),
+    (re.compile(r'\b(sk-[A-Za-z0-9_-]{12,}|gh[ps]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b'), '[REDACTED_TOKEN]'),
+]
+with open(src, 'r', encoding='utf-8', errors='replace') as fin, open(dst, 'w', encoding='utf-8') as fout:
+    for line in fin:
+        for pat, repl in patterns:
+            line = pat.sub(repl, line)
+        fout.write(line)
+PY
+```
+
 ## Signal extraction taxonomy
 
-The transcript is line-delimited JSON; each line is a turn in the conversation. Walk the file and extract these signal categories. Each signal carries: `timestamp` (from the turn), `category` (one of below), `evidence` (the verbatim quote that triggered it), and `target_cli` (when the signal references a specific `<slug>-pp-cli` invocation).
+The scrubbed transcript (`$SCRUBBED_TRANSCRIPT`) is line-delimited JSON; each line is a turn in the conversation. Walk the scrubbed copy only and extract these signal categories. Each signal carries: `timestamp` (from the turn), `category` (one of below), `evidence` (the scrubbed quote — never raw credentials or auth headers), and `target_cli` (when the signal references a specific `<slug>-pp-cli` invocation).
 
 | Category | Signal | Bug or feature? |
 |---|---|---|

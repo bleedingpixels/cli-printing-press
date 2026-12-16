@@ -27,7 +27,12 @@ set -euo pipefail
 STAGING="$1"
 API_SLUG="$2"
 
-[[ -d "$STAGING" ]] || { echo "staging dir not found: $STAGING" >&2; exit 1; }
+if [[ -z "$API_SLUG" || "$API_SLUG" == "." || "$API_SLUG" == ".." || "$API_SLUG" == *"/"* || "$API_SLUG" == *".."* || ! "$API_SLUG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "invalid api-slug: $API_SLUG" >&2
+  exit 1
+fi
+
+[[ -d "$STAGING" && ! -L "$STAGING" ]] || { echo "staging dir not found or is symlink: $STAGING" >&2; exit 1; }
 [[ -f "$STAGING/go.mod" ]] || { echo "go.mod not found in $STAGING" >&2; exit 1; }
 
 # Read the current module path from go.mod to derive the public prefix. Windows

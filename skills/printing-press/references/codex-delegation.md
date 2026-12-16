@@ -19,7 +19,7 @@ Keep on Claude:
 - choosing which gaps matter
 - verification results and ship decisions
 
-**IMPORTANT:** Delegate via `echo $PROMPT | codex exec` in Bash. Do NOT use the Skill tool with `codex:codex-cli-runtime` - that skill is only for the rescue subagent, not general delegation.
+**IMPORTANT:** Delegate via `echo "$CODEX_PROMPT" | codex exec --sandbox workspace-write -` in Bash. Never bypass sandbox or approval controls, and do NOT use the Skill tool with `codex:codex-cli-runtime` — that skill is only for the rescue subagent, not general delegation.
 
 ## Phase 3: Codex Delegation
 
@@ -33,44 +33,53 @@ When `CODEX_MODE` is true, delegate code-writing tasks to Codex CLI. Claude stil
 
    a. **Read context** — Read the relevant source files from the generated CLI to extract actual code for the prompt. Use `head -50`, `grep -A 20`, or `cat` to get real code, not descriptions.
 
-   b. **Snapshot** — Create a clean restore point before Codex writes anything:
+   b. **Verify clean working tree** — Never run broad `git add -A && git stash` operations that sweep unrelated dirty state. Require a clean working tree and record the baseline commit + explicit `ALLOWED_FILES` list before delegating:
    ```bash
-   cd "$PRESS_LIBRARY/<api>-pp-cli" && git add -A && git stash push -m "pre-codex-task"
+   cd "$PRESS_LIBRARY/<api>-pp-cli"
+   if [ -n "$(git status --porcelain)" ]; then
+     echo "Working tree in $PWD is not clean; commit or resolve local changes before Codex delegation." >&2
+     false
+   fi
+   BASE_SHA=$(git rev-parse HEAD)
    ```
 
-   c. **Assemble prompt** — Build a CODEX_PROMPT using the appropriate task type template (see below).
+   c. **Assemble prompt** — Build a `CODEX_PROMPT` using the appropriate task type template (see below). Pass only the exact snippets needed for the task rather than dumping unrelated repository secrets or config.
 
-   d. **Delegate** — Remove any stale completion marker from a prior task, then pipe to Codex:
+   d. **Delegate (sandboxed)** — Pipe to Codex with workspace-write sandboxing (no approval/sandbox bypass flags):
    ```bash
    # Model and reasoning effort inherit from ~/.codex/config.toml. Do not pin -m / -c here.
-   cd "$PRESS_LIBRARY/<api>-pp-cli" && rm -f _codex-result.json && echo "$CODEX_PROMPT" | codex exec \
-     --yolo \
+   cd "$PRESS_LIBRARY/<api>-pp-cli" && printf '%s\n' "$CODEX_PROMPT" | codex exec \
+     --sandbox workspace-write \
      -
    ```
 
-   e. **Validate** — Check the completion marker first (self-describing on failure), then the build:
+   e. **Validate scope & require diff review before build/exec** — Do NOT trust writable completion marker files in the workspace. Verify process exit code `0`, verify a non-empty diff, and verify every modified/untracked file is strictly within the task's `ALLOWED_FILES` allowlist:
    ```bash
    cd "$PRESS_LIBRARY/<api>-pp-cli"
-   if [ ! -f _codex-result.json ] || [ "$(jq -r '.status // empty' _codex-result.json 2>/dev/null)" != "complete" ]; then
-     echo "codex output marker missing — partial work may be present in $PWD; review before continuing" >&2
+   CHANGED_FILES=$(git status --porcelain | awk '{print $NF}')
+   if [ -z "$CHANGED_FILES" ]; then
+     echo "codex produced an empty diff" >&2
      false
-   else
-     go build ./... && go vet ./...
    fi
+   # Compare CHANGED_FILES against ALLOWED_FILES; fail if any path is outside the allowlist.
+   for f in $CHANGED_FILES; do
+     if ! printf '%s\n' "$ALLOWED_FILES" | grep -Fxq "$f"; then
+       echo "out-of-scope file modified by codex: $f" >&2
+       false
+     fi
+   done
+   git diff
    ```
-   Also verify `git diff --stat` shows a non-empty diff.
-
-   A missing or non-complete marker means Codex exited before finishing the prompt (sandbox abort, OOM, SIGINT, internal toolchain crash); the `if` branch prints the diagnostic itself so the agent does not have to second-guess which arm failed. Fall through to step (g) as a failure. Do NOT proceed to the next priority task with whatever Codex managed to write before bailing.
-
-   f. **On success** — Discard the restore point and reset the failure counter:
+   Present the `git diff` (and any new allowlisted file contents) to the user via `AskUserQuestion` for explicit approval **before** running `go build ./... && go vet ./...` or executing any generated code. Only after the user approves the diff:
    ```bash
-   git stash drop 2>/dev/null
+   go build ./... && go vet ./...
    ```
-   Set `CODEX_CONSECUTIVE_FAILURES=0`.
 
-   g. **On failure** (build fails, vet fails, empty diff, or Codex error) — Revert and fall back:
+   f. **On success** — Stage and commit only the approved allowlisted files (`git add -- <allowed-files>`), then set `CODEX_CONSECUTIVE_FAILURES=0`.
+
+   g. **On failure** (non-zero Codex exit, empty diff, out-of-scope file, user rejects diff, build fails, or vet fails) — Revert only the task's changes without touching anything else:
    ```bash
-   git checkout -- . && git stash pop 2>/dev/null
+   cd "$PRESS_LIBRARY/<api>-pp-cli" && git reset --hard "$BASE_SHA" && git clean -fd
    ```
    Increment `CODEX_CONSECUTIVE_FAILURES`. Claude implements this task directly (standard non-codex path).
 
@@ -115,14 +124,7 @@ CONSTRAINTS:
 - Do NOT run git commit, git push, or git add
 - Do NOT modify files outside internal/store/store.go
 - Keep changes under 200 lines
-- Run: go build ./... && go vet ./...
-
-VERIFY: After making changes, run:
-  cd . && go build ./... && go vet ./...
-
-COMPLETION MARKER: After VERIFY succeeds (build green, vet clean), and only then, write a JSON object to _codex-result.json in the cwd:
-  {"status":"complete","files_written":["internal/store/store.go"],"timestamp":"<ISO 8601 UTC, e.g. 2026-05-16T12:00:00Z>"}
-If you bail, hit a fatal error, or VERIFY fails, do NOT write this file. The parent skill uses its presence and "status":"complete" as the only signal that the prompt ran end-to-end; missing marker is treated as a partial-completion failure regardless of process exit code.
+- Do NOT run builds or execute generated code; the parent workflow validates after diff review.
 ```
 
 **Workflow command task:**
@@ -131,6 +133,7 @@ TASK: Create the <command> subcommand for <api>-pp-cli.
 
 FILES TO MODIFY:
 - internal/cli/<command>.go (create new)
+- internal/cli/root.go
 
 CURRENT CODE (cobra command pattern from an existing command):
 $(cat internal/cli/<existing-command>.go | head -60)
@@ -162,14 +165,7 @@ CONSTRAINTS:
 - Do NOT run git commit, git push, or git add
 - Do NOT modify files outside internal/cli/<command>.go and internal/cli/root.go
 - Keep changes under 200 lines per file
-- Run: go build ./... && go vet ./...
-
-VERIFY: After making changes, run:
-  cd . && go build ./... && go vet ./...
-
-COMPLETION MARKER: After VERIFY succeeds (build green, vet clean), and only then, write a JSON object to _codex-result.json in the cwd:
-  {"status":"complete","files_written":["internal/cli/<command>.go","internal/cli/root.go"],"timestamp":"<ISO 8601 UTC>"}
-If you bail, hit a fatal error, or VERIFY fails, do NOT write this file. The parent skill uses its presence and "status":"complete" as the only signal that the prompt ran end-to-end; missing marker is treated as a partial-completion failure regardless of process exit code.
+- Do NOT run builds or execute generated code; the parent workflow validates after diff review.
 ```
 
 **Transcendence command task:**
@@ -178,6 +174,7 @@ TASK: Create the <command> transcendence command — a compound query across loc
 
 FILES TO MODIFY:
 - internal/cli/<command>.go (create new)
+- internal/cli/root.go
 
 CURRENT CODE (available store methods):
 $(grep -E "^func \(db \*DB\)" internal/store/store.go | head -20)
@@ -207,14 +204,7 @@ CONSTRAINTS:
 - Do NOT run git commit, git push, or git add
 - Do NOT modify files outside internal/cli/<command>.go and internal/cli/root.go
 - Keep changes under 200 lines per file
-- Run: go build ./... && go vet ./...
-
-VERIFY: After making changes, run:
-  cd . && go build ./... && go vet ./...
-
-COMPLETION MARKER: After VERIFY succeeds (build green, vet clean), and only then, write a JSON object to _codex-result.json in the cwd:
-  {"status":"complete","files_written":["internal/cli/<command>.go","internal/cli/root.go"],"timestamp":"<ISO 8601 UTC>"}
-If you bail, hit a fatal error, or VERIFY fails, do NOT write this file. The parent skill uses its presence and "status":"complete" as the only signal that the prompt ran end-to-end; missing marker is treated as a partial-completion failure regardless of process exit code.
+- Do NOT run builds or execute generated code; the parent workflow validates after diff review.
 ```
 
 ## Phase 4: Codex Delegation (Fixes)
@@ -230,9 +220,14 @@ When `CODEX_MODE` is true, delegate each bug fix to Codex. The shipcheck tools t
    grep -n -A 10 "<broken pattern or function name>" "$PRESS_LIBRARY/<api>-pp-cli/<file>"
    ```
 
-3. **Snapshot** before Codex writes:
+3. **Verify clean working tree** before Codex writes:
    ```bash
-   cd "$PRESS_LIBRARY/<api>-pp-cli" && git add -A && git stash push -m "pre-codex-fix"
+   cd "$PRESS_LIBRARY/<api>-pp-cli"
+   if [ -n "$(git status --porcelain)" ]; then
+     echo "Working tree in $PWD is not clean; commit or resolve local changes before Codex delegation." >&2
+     false
+   fi
+   BASE_SHA=$(git rev-parse HEAD)
    ```
 
 4. **Assemble and delegate** using the fix prompt template:
@@ -255,37 +250,39 @@ When `CODEX_MODE` is true, delegate each bug fix to Codex. The shipcheck tools t
    - Do NOT run git commit, git push, or git add
    - Do NOT modify files outside the listed path
    - Keep changes under 50 lines
-   - Run: go build ./... && go vet ./...
-
-   VERIFY: After making changes, run:
-     cd . && go build ./... && go vet ./...
-
-   COMPLETION MARKER: After VERIFY succeeds (build green, vet clean), and only then, write a JSON object to _codex-result.json in the cwd:
-     {"status":"complete","files_written":["<exact file path>"],"timestamp":"<ISO 8601 UTC>"}
-   If you bail, hit a fatal error, or VERIFY fails, do NOT write this file. The parent skill uses its presence and "status":"complete" as the only signal that the prompt ran end-to-end; missing marker is treated as a partial-completion failure regardless of process exit code.
+   - Do NOT run builds or execute generated code; the parent workflow validates after diff review.
    ```
 
    ```bash
    # Model and reasoning effort inherit from ~/.codex/config.toml. Do not pin -m / -c here.
-   cd "$PRESS_LIBRARY/<api>-pp-cli" && rm -f _codex-result.json && echo "$CODEX_PROMPT" | codex exec \
-     --yolo \
+   cd "$PRESS_LIBRARY/<api>-pp-cli" && printf '%s\n' "$CODEX_PROMPT" | codex exec \
+     --sandbox workspace-write \
      -
    ```
 
-5. **Validate** — same as Phase 3: check the completion marker first (self-describing on failure), then build and vet:
+5. **Validate scope & require diff review before build/exec** — verify exit code `0`, non-empty diff, and strict `ALLOWED_FILES` containment, present `git diff` to the user for explicit approval, then build and vet:
    ```bash
    cd "$PRESS_LIBRARY/<api>-pp-cli"
-   if [ ! -f _codex-result.json ] || [ "$(jq -r '.status // empty' _codex-result.json 2>/dev/null)" != "complete" ]; then
-     echo "codex output marker missing — partial work may be present in $PWD; review before continuing" >&2
+   CHANGED_FILES=$(git status --porcelain | awk '{print $NF}')
+   if [ -z "$CHANGED_FILES" ]; then
+     echo "codex produced an empty diff" >&2
      false
-   else
-     go build ./... && go vet ./...
    fi
+   for f in $CHANGED_FILES; do
+     if ! printf '%s\n' "$ALLOWED_FILES" | grep -Fxq "$f"; then
+       echo "out-of-scope file modified by codex: $f" >&2
+       false
+     fi
+   done
+   git diff
    ```
-   Also verify `git diff --stat` shows a non-empty diff. The `if` branch prints the diagnostic itself before exiting non-zero, so the agent does not have to second-guess which arm failed; fall through to step 7.
+   After user approval of the diff:
+   ```bash
+   go build ./... && go vet ./...
+   ```
 
-6. **On success** — `git stash drop`, reset `CODEX_CONSECUTIVE_FAILURES=0`.
+6. **On success** — stage and commit the approved allowlisted files (`git add -- <allowed-files>`), reset `CODEX_CONSECUTIVE_FAILURES=0`.
 
-7. **On failure** — `git checkout -- . && git stash pop`, increment `CODEX_CONSECUTIVE_FAILURES`, Claude fixes this bug directly.
+7. **On failure** — revert only the task's changes (`git reset --hard "$BASE_SHA" && git clean -fd`), increment `CODEX_CONSECUTIVE_FAILURES`, Claude fixes this bug directly.
 
 8. **Circuit breaker** — shares the same counter from Phase 3. If already disabled, all fixes use Claude.

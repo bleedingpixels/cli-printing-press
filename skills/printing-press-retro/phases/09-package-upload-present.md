@@ -48,7 +48,7 @@ confirmation via `AskUserQuestion`.
 > legacy `retro` issues remain discoverable and a write may use `retro` only when
 > the canonical `source:retro` label is not available.
 >
-> Scrubbed artifact zips uploaded to catbox.moe and linked from each new issue:
+> Scrubbed artifact zips saved locally under `$PRESS_HOME/retros/$RUN_ID/` (`chmod 700`) for manual review/attachment (no third-party file hosting upload):
 >   - **Retro document** — full triage rationale, drops, skips, what went right
 >   - **Manuscripts** (<size>) — research brief, shipcheck proof, build logs
 >   - **CLI source** (<size>) — the generated Go code (no binary, no vendor/) *(omit if not available)*
@@ -76,10 +76,9 @@ If the user wants to override a dedup decision before submitting (e.g.,
 "file new for WU-2 instead of commenting"), accept the override: clear
 `WU_DEDUP[i]` for that WU and proceed.
 
-### Step 3: Upload artifacts
+### Step 3: Save scrubbed artifacts locally
 
-Run artifact-packaging.md Step 5 (the catbox upload) using the zips already in
-`$STAGING_DIR`. This produces `$MANUSCRIPTS_URL` and `$CLI_SOURCE_URL`.
+Run artifact-packaging.md Step 5 using the zips already in `$STAGING_DIR`. This saves the scrubbed retro doc and zips into a `0700` local directory (`$PRESS_HOME/retros/$RUN_ID/`) and sets `$LOCAL_RETRO_ARCHIVE_DIR` (never uploads to external anonymous file hosts).
 
 ### Step 4: Execute the filing plan
 
@@ -162,8 +161,8 @@ filed work, but the shape differs.
 > labels — agents can filter related work across retros with `gh issue list
 > --label source:retro`, `gh issue list --label comp:<slug>`, or `gh issue list
 > --label priority:P1`.
-> *(if artifacts uploaded)* Artifacts: [retro doc](<URL>) · [manuscripts](<URL>) · [CLI source](<URL>)
-> Local copy: <$RETRO_SCRATCH_PATH>
+> *(if artifacts saved)* Local scrubbed artifacts: `<$LOCAL_RETRO_ARCHIVE_DIR>`
+> Local copy: `<$RETRO_SCRATCH_PATH>`
 
 The `[P<n>]` annotation here is presentation-only — the issue titles
 themselves do not carry a priority prefix (priority lives on the label).

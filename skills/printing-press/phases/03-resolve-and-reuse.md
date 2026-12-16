@@ -377,11 +377,11 @@ Token detection order:
 - If the user declines → proceed without the key and display: "Live smoke testing ([Phase 5](18-dogfood-testing.md)) will be skipped. The CLI will still be generated and verified against mock responses."
 
 **If no token is found**, stop and ask:
-> No API key detected for `<API>`. You can provide one now for read-only live smoke testing in Phase 5, or continue without it.
+> No API key detected for `<API>`. You can set one in your shell environment (or OS keychain via `press-auth`) for read-only live smoke testing in Phase 5, or continue without it.
 >
-> Set it with `export <ENV_VAR>=<your-key>` or paste the key here.
+> **Do not paste API keys or tokens into chat.** Set it in your shell before continuing: `export <ENV_VAR>=<your-key>` (then confirm once set; the agent will check only `[ -n "${<ENV_VAR>:-}" ]` without reading or printing the value).
 
-- If the user provides a key → proceed with the key available for [Phase 5](18-dogfood-testing.md).
+- If the user sets `<ENV_VAR>` in their environment → verify presence with `[ -n "${<ENV_VAR>:-}" ]` (never print or inspect the secret value) and proceed to [Phase 5](18-dogfood-testing.md) when ready.
 - If the user declines → proceed without the key and display: "Live smoke testing ([Phase 5](18-dogfood-testing.md)) will be skipped. The CLI will still be generated and verified against mock responses."
 
 Resolve the API key gate (or skip it for public APIs) before moving to [Phase 1](04-research-brief.md).

@@ -68,7 +68,7 @@ Do NOT recommend it when:
 Two-step install, copy-pasted into the user's terminal:
 
 ```bash
-go install github.com/mvanhorn/cli-printing-press/v4/cmd/press-auth@latest
+go install github.com/mvanhorn/cli-printing-press/v4/cmd/press-auth@v4.36.2
 press-auth login <domain> \
   --login-url <login-url> \
   --jwt-carrier-cookie <carrier> \

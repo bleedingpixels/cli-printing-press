@@ -1,10 +1,10 @@
-# Artifact Packaging and Upload
+# Artifact Packaging and Local Archive
 
-Read this file during Phase 6, Step 1 (packaging) and Step 3 (uploading).
+Read this file during Phase 6, Step 1 (packaging) and Step 3 (saving locally).
 
 Steps 1-4 run during Phase 6 Step 1 to prepare artifacts locally.
-Step 5 runs during Phase 6 Step 3 **after the user confirms** they want to submit.
-Step 6 (failure handling) runs if Step 5 encounters errors.
+Step 5 runs during Phase 6 Step 3 **after the user confirms** they want to submit, saving scrubbed archives into a private `0700` local directory.
+Step 6 (fallback handling) runs if Step 5 encounters errors.
 Step 7 (cleanup) runs at the very end of Phase 6, after everything else is done.
 
 **Cardinal rule:** Never modify the user's source directories. All operations work on
@@ -99,80 +99,45 @@ if [ -n "$STAGING_CLI_SOURCE" ] && [ -d "$STAGING_CLI_SOURCE" ]; then
 fi
 ```
 
-## Step 5: Upload to catbox.moe
+## Step 5: Save scrubbed archives locally (no external upload)
 
-Upload each artifact and capture the returned URL:
+Never upload manuscript archives or source code to anonymous third-party file hosts. Save the scrubbed artifacts into a private (`0700`) local directory so the user can inspect and manually attach them to any GitHub issue if desired:
 
 ```bash
-MANUSCRIPTS_URL=""
-CLI_SOURCE_URL=""
-RETRO_DOC_URL=""
+LOCAL_RETRO_ARCHIVE_DIR="${PRINTING_PRESS_HOME:-$HOME/printing-press}/retros/$RUN_ID"
 UPLOAD_FAILED=false
 
 if [ "${SUBMISSION_CONFIRMED:-false}" != "true" ] || [ "${SCRUB_VERIFIED:-false}" != "true" ]; then
-  echo "REFUSING upload: explicit submission consent and successful secret-scrub verification are both required."
+  echo "REFUSING archive export: explicit confirmation and successful secret-scrub verification are both required."
   UPLOAD_FAILED=true
 else
+  umask 077
+  mkdir -p "$LOCAL_RETRO_ARCHIVE_DIR"
+  chmod 700 "$LOCAL_RETRO_ARCHIVE_DIR"
 
-catbox_upload() {
-  # $1 = path to file. Prints the URL on success, returns non-zero on failure.
-  local response
-  response=$(curl -sf -F "reqtype=fileupload" -F "fileToUpload=@$1" https://catbox.moe/user/api.php 2>/dev/null) || return 1
-  if printf '%s' "$response" | grep -Eq '^https://files\.catbox\.moe/[A-Za-z0-9._-]+$'; then
-    printf '%s' "$response"
-  else
-    return 1
+  cp "$RETRO_PROOF_PATH" "$LOCAL_RETRO_ARCHIVE_DIR/" || UPLOAD_FAILED=true
+  cp "$MANUSCRIPTS_ZIP" "$LOCAL_RETRO_ARCHIVE_DIR/" || UPLOAD_FAILED=true
+  if [ -n "$CLI_SOURCE_ZIP" ] && [ -f "$CLI_SOURCE_ZIP" ]; then
+    cp "$CLI_SOURCE_ZIP" "$LOCAL_RETRO_ARCHIVE_DIR/" || UPLOAD_FAILED=true
   fi
-}
-
-# Upload retro document (raw .md — viewable directly in browser)
-if RETRO_DOC_URL=$(catbox_upload "$RETRO_PROOF_PATH"); then
-  echo "Retro document uploaded: $RETRO_DOC_URL"
-else
-  echo "WARNING: Failed to upload retro document to catbox.moe."
-  RETRO_DOC_URL=""
-  UPLOAD_FAILED=true
-fi
-
-# Upload manuscripts zip
-if MANUSCRIPTS_URL=$(catbox_upload "$MANUSCRIPTS_ZIP"); then
-  echo "Manuscripts uploaded: $MANUSCRIPTS_URL"
-else
-  echo "WARNING: Failed to upload manuscripts to catbox.moe."
-  MANUSCRIPTS_URL=""
-  UPLOAD_FAILED=true
-fi
-
-# Upload CLI source (only if it was packaged)
-if [ -n "$CLI_SOURCE_ZIP" ] && [ -f "$CLI_SOURCE_ZIP" ]; then
-  if CLI_SOURCE_URL=$(catbox_upload "$CLI_SOURCE_ZIP"); then
-    echo "CLI source uploaded: $CLI_SOURCE_URL"
-  else
-    echo "WARNING: Failed to upload CLI source to catbox.moe."
-    CLI_SOURCE_URL=""
-    UPLOAD_FAILED=true
-  fi
-else
-  echo "No CLI source to upload (manuscripts-only mode)."
-fi
-
+  chmod 600 "$LOCAL_RETRO_ARCHIVE_DIR"/* 2>/dev/null || true
+  echo "Scrubbed retro artifacts saved locally: $LOCAL_RETRO_ARCHIVE_DIR"
 fi
 ```
 
-## Step 6: Handle upload failure (R15)
+## Step 6: Handle local archive failure (R15)
 
-If either upload failed:
+If saving to `$LOCAL_RETRO_ARCHIVE_DIR` failed:
 
 ```bash
 if [ "$UPLOAD_FAILED" = true ]; then
-  # Preserve local zips for manual attachment
   LOCAL_ZIP_DIR="$RUN_DIR/proofs"
   cp "$MANUSCRIPTS_ZIP" "$LOCAL_ZIP_DIR/" 2>/dev/null
   cp "$CLI_SOURCE_ZIP" "$LOCAL_ZIP_DIR/" 2>/dev/null
   echo ""
-  echo "Some artifacts could not be uploaded to catbox.moe."
+  echo "Could not write scrubbed artifacts to $LOCAL_RETRO_ARCHIVE_DIR."
   echo "Local copies saved to: $LOCAL_ZIP_DIR/"
-  echo "You can upload them manually or attach them to the GitHub issue."
+  echo "You can inspect or attach them manually to the GitHub issue."
 fi
 ```
 
@@ -203,11 +168,9 @@ eventually. Do not let cleanup failure block the rest of the workflow.
 
 | Variable | Contains |
 |----------|----------|
-| `$RETRO_DOC_URL` | catbox URL for retro .md file (viewable in browser), or empty if upload failed |
-| `$MANUSCRIPTS_URL` | catbox URL for manuscripts zip, or empty if upload failed |
-| `$CLI_SOURCE_URL` | catbox URL for CLI source zip, or empty if upload failed |
-| `$SUBMISSION_CONFIRMED` | `true` only after the user selected Submit in Phase 6 Step 2; uploads are refused otherwise |
-| `$SCRUB_VERIFIED` | `true` only when Step 3's post-scrub verification completed with no unresolved findings; uploads are refused otherwise |
-| `$UPLOAD_FAILED` | `true` if any upload failed, `false` otherwise |
+| `$LOCAL_RETRO_ARCHIVE_DIR` | Private `0700` local directory holding the scrubbed retro doc and zips |
+| `$SUBMISSION_CONFIRMED` | `true` only after the user selected Submit in Phase 6 Step 2; archive export is refused otherwise |
+| `$SCRUB_VERIFIED` | `true` only when Step 3's post-scrub verification completed with no unresolved findings; archive export is refused otherwise |
+| `$UPLOAD_FAILED` | `true` if local archive save failed, `false` otherwise |
 | `$MANUSCRIPTS_ZIP` | Local path to manuscripts zip (in staging, deleted after cleanup) |
 | `$CLI_SOURCE_ZIP` | Local path to CLI source zip (in staging, deleted after cleanup) |

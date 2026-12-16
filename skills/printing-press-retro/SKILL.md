@@ -44,8 +44,8 @@ subsystem when pointing at a fix.
 - **Don't change the machine** by default. The burden of proof is on the finding.
 - **No P3.** File only P1/P2. Anything else is Skip or Drop, not a low-priority
   issue. The issue gate files P1/P2 Do work units only.
-- **Never upload unscrubbed artifacts.** Never modify manuscript or library
-  source trees; scrub copies only.
+- **Never upload artifacts to third-party file hosts or leave unscrubbed artifacts.** Never modify manuscript or library
+  source trees; scrub copies only and store packaged retro archives strictly locally in a `0700` directory.
 
 ## Authority
 

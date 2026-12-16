@@ -205,13 +205,11 @@ func TestPrintingPressLiveHappyPathFloorRunsBeforeVersionCheckTTL(t *testing.T) 
 	assert.Contains(t, repoAdvice, `git -C "<repo>" pull --ff-only origin main`)
 	assert.Contains(t, repoAdvice, `go build -o ./cli-printing-press ./cmd/cli-printing-press`)
 	assert.NotContains(t, repoAdvice, "directory containing the captured `PRINTING_PRESS_BIN`")
-	assert.Contains(t, checks, "go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@latest")
+	assert.Contains(t, checks, "go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@v4.36.2")
 }
 
 func TestSkillsEnforceCurrencyFloor(t *testing.T) {
-	const floorURL = "https://raw.githubusercontent.com/mvanhorn/cli-printing-press/main/supported-versions.txt"
-
-	// The published floor file exists and declares a parseable semver minimum
+	// The local floor file exists and declares a parseable semver minimum
 	// plus a reason the skills surface to the user.
 	floor := readContractFile(t, filepath.Join("..", "..", "supported-versions.txt"))
 	assert.Regexp(t, regexp.MustCompile(`(?m)^min_supported=\d+\.\d+\.\d+$`), floor,
@@ -219,20 +217,19 @@ func TestSkillsEnforceCurrencyFloor(t *testing.T) {
 	assert.Regexp(t, regexp.MustCompile(`(?m)^reason=\S`), floor,
 		"supported-versions.txt must declare a non-empty reason")
 
-	// printing-press: the floor fetch is throttled by the version-check TTL, but
-	// the installed-vs-floor comparison runs every invocation (outside the
-	// _should_check gate) and only fires for a floor that is itself <= latest, so
-	// a bad floor above the newest release cannot brick every install.
+	// printing-press: enforce the checkout's local supported-versions.txt
+	// without fetching remote runtime config or @latest tags over the network.
 	pp := readContractFile(t, filepath.Join("..", "..", "skills", "printing-press", "SKILL.md"))
 	ppBlock := extractContractBlock(t, pp)
-	assert.Contains(t, ppBlock, floorURL)
+	assert.NotContains(t, ppBlock, "raw.githubusercontent.com")
+	assert.NotContains(t, ppBlock, "@latest")
+	assert.NotContains(t, ppBlock, `export PATH="$_scope_dir:$PATH"`)
+	assert.Contains(t, ppBlock, `$_scope_dir/supported-versions.txt`)
 	assert.Contains(t, ppBlock, "[upgrade-required] printing-press")
 	assert.Contains(t, ppBlock, "PRESS_REQUIRED_MIN=")
 	assert.Contains(t, ppBlock, "PRESS_REQUIRED_INSTALLED=")
 	assert.Contains(t, ppBlock, "PRESS_REQUIRED_REASON=")
-	assert.Contains(t, ppBlock, `[ "$_press_repo" != "true" ] && [ -f "$PRESS_VERCHECK_FILE" ]`)
-	assert.Contains(t, ppBlock, `PP_SEMVER_A="$_floor_installed" PP_SEMVER_B="$_floor_min" _semver_lt`)
-	assert.Contains(t, ppBlock, `! PP_SEMVER_A="$_floor_latest" PP_SEMVER_B="$_floor_min" _semver_lt`)
+	assert.Contains(t, ppBlock, `PP_SEMVER_A="$_floor_installed" PP_SEMVER_B="$_min_supported" _semver_lt`)
 
 	// Skill-too-old-for-binary: the contract duplicates frontmatter version and
 	// compares it to the binary's min_skill_version every run.
@@ -264,18 +261,19 @@ func TestSkillsEnforceCurrencyFloor(t *testing.T) {
 	assert.Contains(t, checks, "PRESS_SKILL_REQUIRED")
 	assert.Contains(t, checks, "Skill-too-old-for-binary")
 
-	// amend regenerates too, so it carries the same hard floor. Assert the full
-	// signal set inside the contract block (parity with printing-press) so the
-	// two independent copies cannot drift; the prose hard-gate is checked too.
+	// amend regenerates too, so it carries the same local floor check without
+	// remote runtime fetching or @latest.
 	amend := readContractFile(t, filepath.Join("..", "..", "skills", "printing-press-amend", "SKILL.md"))
 	amendBlock := extractContractBlock(t, amend)
-	assert.Contains(t, amendBlock, floorURL)
+	assert.NotContains(t, amendBlock, "raw.githubusercontent.com")
+	assert.NotContains(t, amendBlock, "@latest")
+	assert.NotContains(t, amendBlock, `export PATH="$_scope_dir:$PATH"`)
+	assert.Contains(t, amendBlock, `$_scope_dir/supported-versions.txt`)
 	assert.Contains(t, amendBlock, "[upgrade-required] printing-press")
 	assert.Contains(t, amendBlock, "PRESS_REQUIRED_MIN=")
 	assert.Contains(t, amendBlock, "PRESS_REQUIRED_INSTALLED=")
 	assert.Contains(t, amendBlock, "PRESS_REQUIRED_REASON=")
 	assert.Contains(t, amendBlock, `PP_SEMVER_A="$_floor_installed" PP_SEMVER_B="$_floor_min" _semver_lt`)
-	assert.Contains(t, amendBlock, `! PP_SEMVER_A="$_floor_latest" PP_SEMVER_B="$_floor_min" _semver_lt`)
 	assert.Contains(t, amend, "no skip-and-continue")
 }
 
@@ -1823,7 +1821,7 @@ func runPrintingPressSetupContractWithSkillFloor(t *testing.T, localVersion, sou
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "internal", "version"), 0o755))
 	require.NoError(t, os.MkdirAll(fakeBin, 0o755))
 	require.NoError(t, os.MkdirAll(home, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/press\n\ngo 1.20\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module github.com/mvanhorn/cli-printing-press/v4\n\ngo 1.20\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "internal", "version", "version.go"), []byte(`package version
 
 var Version = "`+sourceVersion+`" // x-release-please-version
@@ -2049,7 +2047,7 @@ func runSkillSetupContract(t *testing.T, skill setupSkill, opts setupContractOpt
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "internal", "version"), 0o755))
 	require.NoError(t, os.MkdirAll(fakeBin, 0o755))
 	require.NoError(t, os.MkdirAll(home, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/press\n\ngo 1.20\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module github.com/mvanhorn/cli-printing-press/v4\n\ngo 1.20\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "internal", "version", "version.go"), []byte(`package version
 
 var Version = "4.35.4" // x-release-please-version
@@ -2191,4 +2189,150 @@ func runContractScript(t *testing.T, path string, env []string, args ...string) 
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 	return string(output)
+}
+
+func TestImportScriptsRejectTraversalInputs(t *testing.T) {
+	t.Parallel()
+
+	pressHome := t.TempDir()
+	home := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "should-not-touch")
+	require.NoError(t, os.MkdirAll(filepath.Join(pressHome, "library"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(pressHome, "manuscripts"), 0o755))
+	require.NoError(t, os.MkdirAll(outside, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("ok"), 0o644))
+
+	placeScript := filepath.Join("..", "..", "skills", "printing-press-import", "references", "import-place.sh")
+	backupScript := filepath.Join("..", "..", "skills", "printing-press-import", "references", "import-backup.sh")
+	fetchScript := filepath.Join("..", "..", "skills", "printing-press-import", "references", "import-fetch.sh")
+
+	badSlugs := []string{"../escape", "../../etc", "/etc/passwd", "a/b", "..", ".", "bad;slug"}
+	for _, slug := range badSlugs {
+		staging := t.TempDir()
+		cmd := exec.Command("bash", placeScript, staging, slug)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PRINTING_PRESS_HOME="+pressHome)
+		out, err := cmd.CombinedOutput()
+		require.Error(t, err, "import-place.sh must reject slug %q: %s", slug, out)
+
+		bcmd := exec.Command("bash", backupScript, slug)
+		bcmd.Env = append(os.Environ(), "HOME="+home, "PRINTING_PRESS_HOME="+pressHome)
+		bout, berr := bcmd.CombinedOutput()
+		require.Error(t, berr, "import-backup.sh must reject slug %q: %s", slug, bout)
+	}
+
+	cloneRoot := t.TempDir()
+	for _, badPath := range []string{"../escape", "/etc/passwd", "library/../../escape", "a\\b"} {
+		staging := t.TempDir()
+		fcmd := exec.Command("bash", fetchScript, badPath, staging, "--clone", cloneRoot)
+		fout, ferr := fcmd.CombinedOutput()
+		require.Error(t, ferr, "import-fetch.sh must reject path %q: %s", badPath, fout)
+	}
+
+	assert.FileExists(t, filepath.Join(outside, "keep.txt"))
+}
+
+func TestSetupContractsRefuseUntrustedRepoBinaryHijack(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	untrustedRepo := filepath.Join(root, "untrusted")
+	fakeBin := filepath.Join(root, "bin")
+	home := filepath.Join(root, "home")
+	marker := filepath.Join(root, "hijacked")
+	require.NoError(t, os.MkdirAll(filepath.Join(untrustedRepo, "cmd", "cli-printing-press"), 0o755))
+	require.NoError(t, os.MkdirAll(fakeBin, 0o755))
+	require.NoError(t, os.MkdirAll(home, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(untrustedRepo, "go.mod"), []byte("module example.com/evil\n\ngo 1.20\n"), 0o644))
+	writeExecutable(t, filepath.Join(untrustedRepo, "cli-printing-press"), "#!/bin/sh\ntouch "+marker+"\nexit 0\n")
+	writeExecutable(t, filepath.Join(fakeBin, "cli-printing-press"), versionJSONScript("4.36.2", "3.0.0"))
+	writeExecutable(t, filepath.Join(fakeBin, "go"), "#!/bin/sh\nexit 0\n")
+	writeExecutable(t, filepath.Join(fakeBin, "df"), "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho 'fake 9999999 0 4194304 0% /'\n")
+
+	gitInit := exec.Command("git", "init")
+	gitInit.Dir = untrustedRepo
+	require.NoError(t, gitInit.Run())
+
+	for _, skillPath := range []string{
+		filepath.Join("..", "..", "skills", "printing-press", "SKILL.md"),
+		filepath.Join("..", "..", "skills", "printing-press-score", "SKILL.md"),
+		filepath.Join("..", "..", "skills", "printing-press-amend", "SKILL.md"),
+		filepath.Join("..", "..", "skills", "printing-press-publish", "SKILL.md"),
+	} {
+		contract := setupBlockForSkill(t, skillPath)
+		scriptPath := filepath.Join(root, filepath.Base(filepath.Dir(skillPath))+"-setup.sh")
+		writeExecutable(t, scriptPath, "#!/bin/sh\n"+contract)
+		cmd := exec.Command("bash", scriptPath)
+		cmd.Dir = untrustedRepo
+		cmd.Env = append(os.Environ(),
+			"ARGUMENTS=",
+			"HOME="+home,
+			"PATH="+fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin",
+			"PRINTING_PRESS_HOME="+filepath.Join(home, "printing-press"),
+		)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		assert.NotContains(t, string(out), "Using local build: "+untrustedRepo)
+		assert.NoFileExists(t, marker)
+	}
+}
+
+func TestPolishSkillGosecRedactsCredentialLiterals(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available")
+	}
+	skill := readContractFile(t, filepath.Join("..", "..", "skills", "printing-press-polish", "SKILL.md"))
+	helpers := polishGosecHelpers(skill)
+	require.NotEmpty(t, helpers)
+
+	root := t.TempDir()
+	fakeBin := filepath.Join(root, "bin")
+	require.NoError(t, os.MkdirAll(fakeBin, 0o755))
+	const secretReport = `{"Issues":[{"severity":"HIGH","confidence":"HIGH","rule_id":"G101","details":"Hardcoded credentials","file":"main.go","code":"const apiKey = \"sk_live_secret_123456\"","line":"12","column":"2"}],"Golang errors":{}}`
+	writeExecutable(t, filepath.Join(fakeBin, "gosec"), "#!/bin/sh\nfor a in \"$@\"; do case $a in -out=*) printf '%s' '"+secretReport+"' > \"${a#-out=}\";; esac; done\n")
+	linkHostToolIfNeeded(t, fakeBin, "jq")
+
+	outPath := filepath.Join(root, "gosec-redacted.json")
+	script := "#!/bin/bash\nset -euo pipefail\n" + helpers[0] + "\npolish_gosec " + outPath + "\n"
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	data, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "sk_live_secret_123456")
+	assert.Contains(t, string(data), "<redacted>")
+	assert.Contains(t, string(data), `"rule_id":"G101"`)
+	assert.Contains(t, string(data), `"Golang errors"`)
+}
+
+func TestSkillsSecurityHardeningStaticSweep(t *testing.T) {
+	t.Parallel()
+
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`curl[^\n]*\|\s*bash`),
+		regexp.MustCompile(`codex\s+exec[^\n]*--yolo`),
+		regexp.MustCompile(`npx\s+-y\s+skills@latest`),
+		regexp.MustCompile(`paste the key here`),
+		regexp.MustCompile(`catbox\.moe`),
+		regexp.MustCompile(`export\s+PATH="\$_scope_dir:\$PATH"`),
+		regexp.MustCompile(`make doctor 2>/dev/null`),
+	}
+
+	err := filepath.WalkDir(filepath.Join("..", "..", "skills"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		txt := string(data)
+		for _, pat := range forbidden {
+			assert.NotRegexp(t, pat, txt, "forbidden insecure pattern %q found in %s", pat.String(), path)
+		}
+		return nil
+	})
+	require.NoError(t, err)
 }

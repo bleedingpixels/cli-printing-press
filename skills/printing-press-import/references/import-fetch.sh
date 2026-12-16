@@ -24,6 +24,20 @@ LIB_PATH="$1"
 STAGING="$2"
 shift 2
 
+validate_lib_path() {
+  local p="$1"
+  if [[ -z "$p" || "$p" == /* || "$p" == *".."* || "$p" == *"\\"* ]]; then
+    echo "invalid library-path: $p" >&2
+    exit 1
+  fi
+  if [[ ! "$p" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
+    echo "invalid characters in library-path: $p" >&2
+    exit 1
+  fi
+}
+
+validate_lib_path "$LIB_PATH"
+
 CLONE_PATH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -40,11 +54,34 @@ done
 
 mkdir -p "$STAGING"
 
+copy_from_root() {
+  local root_dir="$1"
+  [[ -d "$root_dir" ]] || { echo "clone root not found: $root_dir" >&2; exit 1; }
+  local canonical_root
+  canonical_root="$(cd "$root_dir" && pwd -P)"
+  local candidate="$canonical_root/$LIB_PATH"
+  [[ -d "$candidate" && ! -L "$candidate" ]] || { echo "source not found in clone: $candidate" >&2; exit 1; }
+  local canonical_src
+  canonical_src="$(cd "$candidate" && pwd -P)"
+  case "$canonical_src" in
+    "$canonical_root"/*) ;;
+    *)
+      echo "source path escapes clone root: $canonical_src" >&2
+      exit 1
+      ;;
+  esac
+  cp -R "$canonical_src/." "$STAGING/"
+}
+
 if [[ -n "$CLONE_PATH" ]]; then
-  SRC="$CLONE_PATH/$LIB_PATH"
-  [[ -d "$SRC" ]] || { echo "source not found in clone: $SRC" >&2; exit 1; }
-  cp -R "$SRC/." "$STAGING/"
+  copy_from_root "$CLONE_PATH"
   exit 0
+fi
+
+LIBRARY_REPO="${PRINTING_PRESS_LIBRARY_REPO:-mvanhorn/printing-press-library}"
+if [[ ! "$LIBRARY_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+  echo "invalid PRINTING_PRESS_LIBRARY_REPO: $LIBRARY_REPO" >&2
+  exit 1
 fi
 
 # Remote fetch: shallow clone the whole repo to a temp dir, then copy the
@@ -55,9 +92,7 @@ TMP_CLONE=$(mktemp -d)
 trap 'rm -rf "$TMP_CLONE"' EXIT
 
 git clone --depth 1 --quiet \
-  https://github.com/mvanhorn/printing-press-library.git \
+  "https://github.com/${LIBRARY_REPO}.git" \
   "$TMP_CLONE"
 
-SRC="$TMP_CLONE/$LIB_PATH"
-[[ -d "$SRC" ]] || { echo "source not found in clone: $SRC" >&2; exit 1; }
-cp -R "$SRC/." "$STAGING/"
+copy_from_root "$TMP_CLONE"

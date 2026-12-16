@@ -28,7 +28,7 @@ _scope_dir="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
 _scope_dir="$(cd "$_scope_dir" && pwd -P)"
 
 _press_repo=false
-if [ -d "$_scope_dir/cmd/cli-printing-press" ] && [ -f "$_scope_dir/go.mod" ]; then
+if [ -d "$_scope_dir/cmd/cli-printing-press" ] && [ -f "$_scope_dir/go.mod" ] && grep -Eq '^module[[:space:]]+github\.com/[^[:space:]]+/cli-printing-press(/v[0-9]+)?$' "$_scope_dir/go.mod" 2>/dev/null; then
   _press_repo=true
 fi
 
@@ -105,14 +105,13 @@ _rebuild_local_press_bin_if_stale() {
 # disabled. Compare against the checked-out source version before trusting it.
 _rebuild_local_press_bin_if_stale || { return 1 2>/dev/null || exit 1; }
 if [ "$_press_repo" = "true" ] && [ -x "$_scope_dir/cli-printing-press" ]; then
-  export PATH="$_scope_dir:$PATH"
   echo "Using local build: $_scope_dir/cli-printing-press"
 elif ! _resolve_press_bin >/dev/null; then
-  # Augment PATH if the binary is in ~/go/bin but not on the user's interactive PATH.
+  # Resolve from ~/go/bin directly without mutating PATH.
   if [ -x "$HOME/go/bin/cli-printing-press" ]; then
-    export PATH="$HOME/go/bin:$PATH"
+    echo "Using Go bin build: $HOME/go/bin/cli-printing-press"
   elif [ -x "$HOME/go/bin/printing-press" ] && "$HOME/go/bin/printing-press" version --json >/dev/null 2>&1; then
-    export PATH="$HOME/go/bin:$PATH"
+    echo "Using Go bin build: $HOME/go/bin/printing-press"
   else
     # Refuse: the cli-printing-press binary is required and we will not auto-install
     # it. The README's install flow is the source of truth;
@@ -122,11 +121,11 @@ elif ! _resolve_press_bin >/dev/null; then
     echo "[setup-error] cli-printing-press binary not found."
     echo ""
     if command -v go >/dev/null 2>&1; then
-      echo "Install it in your terminal:"
-      echo "  go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@latest"
+      echo "Install it in your terminal from a verified checkout or pinned release:"
+      echo "  git clone --depth 1 https://github.com/bleedingpixels/cli-printing-press.git && (cd cli-printing-press && go build -o \"\$HOME/go/bin/cli-printing-press\" ./cmd/cli-printing-press)"
     else
       echo "Go 1.26.12 or newer is also not installed. Install Go from https://go.dev/dl/, then:"
-      echo "  go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@latest"
+      echo "  git clone --depth 1 https://github.com/bleedingpixels/cli-printing-press.git && (cd cli-printing-press && go build -o \"\$HOME/go/bin/cli-printing-press\" ./cmd/cli-printing-press)"
     fi
     echo ""
     echo "Verify with: cli-printing-press --version"
@@ -222,14 +221,17 @@ fi
 rm -rf "$_go_smoke_dir"
 
 # Resolve and emit the absolute path the agent must use for every later
-# `cli-printing-press` invocation. `export PATH` above only affects this one
-# Bash tool call; subsequent calls open a fresh shell and resolve bare
-# `cli-printing-press` against the user's default PATH. When a global is
-# installed at a stale version, that silently shadows the local build the
-# preflight just chose. Handing the agent an absolute path eliminates the
-# shadow.
+# `cli-printing-press` invocation. Subsequent Bash tool calls open a fresh shell
+# and resolve bare `cli-printing-press` against the user's default PATH. When a
+# global is installed at a stale version, that silently shadows the local build
+# the preflight just chose. Handing the agent an absolute path eliminates the
+# shadow without mutating PATH.
 if [ "$_press_repo" = "true" ] && [ -x "$_scope_dir/cli-printing-press" ]; then
   PRINTING_PRESS_BIN="$_scope_dir/cli-printing-press"
+elif [ -x "$HOME/go/bin/cli-printing-press" ] && ! _resolve_press_bin >/dev/null 2>&1; then
+  PRINTING_PRESS_BIN="$HOME/go/bin/cli-printing-press"
+elif [ -x "$HOME/go/bin/printing-press" ] && "$HOME/go/bin/printing-press" version --json >/dev/null 2>&1 && ! _resolve_press_bin >/dev/null 2>&1; then
+  PRINTING_PRESS_BIN="$HOME/go/bin/printing-press"
 else
   PRINTING_PRESS_BIN="$(_resolve_press_bin 2>/dev/null || true)"
 fi
@@ -247,7 +249,8 @@ fi
 if ! "$PRINTING_PRESS_BIN" phase-receipt --help >/dev/null 2>&1; then
   echo ""
   echo "[setup-error] cli-printing-press binary lacks the phase-receipt helper required by this skill."
-  echo "Run: go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@latest"
+  echo "Rebuild from a verified checkout or install pinned v4.36.2:"
+  echo "  go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@v4.36.2"
   echo "Then re-run /printing-press."
   echo ""
   return 1 2>/dev/null || exit 1
@@ -278,7 +281,7 @@ if [ -n "$PRINTING_PRESS_BIN" ]; then
       echo "  (cd \"$_scope_dir\" && go build -o ./cli-printing-press ./cmd/cli-printing-press)"
       echo "Then re-run /printing-press."
     else
-      echo "Run: go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@latest"
+      echo "Run: go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@v4.36.2"
     fi
     echo ""
     return 1 2>/dev/null || exit 1
@@ -288,7 +291,7 @@ if [ -n "$PRINTING_PRESS_BIN" ]; then
     echo "[skill-stale] printing-press skill v$_this_skill_version is older than binary v${_bin_ver:-unknown} expects (>= $_min_skill)"
     echo "PRESS_SKILL_INSTALLED=$_this_skill_version"
     echo "PRESS_SKILL_REQUIRED=$_min_skill"
-    echo "PRESS_SKILL_REINSTALL=curl -fsSL https://raw.githubusercontent.com/mvanhorn/cli-printing-press/main/scripts/install.sh | bash -s -- --skills-only"
+    echo "PRESS_SKILL_REINSTALL=git clone --depth 1 https://github.com/bleedingpixels/cli-printing-press.git && bash cli-printing-press/scripts/install.sh --skills-only"
     echo ""
     return 1 2>/dev/null || exit 1
   fi
@@ -413,9 +416,10 @@ _pp_check_disk_space || { return 1 2>/dev/null || exit 1; }
 
 mkdir -p "$PRESS_RUNSTATE" "$PRESS_LIBRARY" "$PRESS_MANUSCRIPTS" "$PRESS_CURRENT"
 
-# --- Latest-version advisory (fail-open) ---
-# Repo checkouts track origin/main because their skills and local binary come
-# from the checkout. Standalone installs track the latest released Go module.
+# --- Local-only version & currency-floor enforcement (no remote runtime gating) ---
+# Repo checkouts enforce the checkout's own supported-versions.txt locally.
+# Standalone installs rely on the skill's embedded min-binary-version floor and
+# do not fetch remote version configs or latest module tags over the network.
 PRESS_VERCHECK_FILE="$PRESS_HOME/.version-check"
 PRESS_VERCHECK_TTL=86400
 _now_ts=$(date +%s)
@@ -429,89 +433,20 @@ if [ -f "$PRESS_VERCHECK_FILE" ] && [ -z "$PRESS_VERCHECK_FORCE" ]; then
 fi
 
 if [ "$_press_repo" = "true" ]; then
-  # Repo mode checks origin/main every run because the checkout and local build
-  # move quickly; skipped_repo_main suppresses repeated prompts for one SHA.
-  if git -C "$_scope_dir" remote get-url origin >/dev/null 2>&1 &&
-     git -C "$_scope_dir" fetch --quiet origin main >/dev/null 2>&1; then
-    _head_rev=$(git -C "$_scope_dir" rev-parse HEAD 2>/dev/null || true)
-    _main_rev=$(git -C "$_scope_dir" rev-parse origin/main 2>/dev/null || true)
-    _skipped_repo_main=""
-    if [ -f "$PRESS_VERCHECK_FILE" ] && [ -z "$PRESS_VERCHECK_FORCE" ]; then
-      _skipped_repo_main=$(sed -nE 's/^skipped_repo_main=//p' "$PRESS_VERCHECK_FILE" 2>/dev/null | tail -n 1)
-    fi
-    if [ -n "$_head_rev" ] && [ -n "$_main_rev" ] &&
-       [ "$_head_rev" != "$_main_rev" ] &&
-       [ "$_skipped_repo_main" != "$_main_rev" ] &&
-       git -C "$_scope_dir" merge-base --is-ancestor "$_head_rev" "$_main_rev" 2>/dev/null; then
-      echo ""
-      echo "[repo-upgrade-available] origin/main has newer Printing Press changes"
-      echo "PRESS_REPO_DIR=$_scope_dir"
-      echo "PRESS_REPO_HEAD=$_head_rev"
-      echo "PRESS_REPO_MAIN=$_main_rev"
-      echo ""
-    fi
-
-    printf "last_check=%s\nlatest=%s\nmode=repo\nskipped_repo_main=%s\n" "$_now_ts" "${_main_rev:-unknown}" "$_skipped_repo_main" > "$PRESS_VERCHECK_FILE" 2>/dev/null || true
-  fi
-elif [ "$_should_check" = "true" ] && command -v go >/dev/null 2>&1; then
-  _installed=$("$PRINTING_PRESS_BIN" version --json 2>/dev/null | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
-  _latest=""
-
-  if [ -n "$_installed" ]; then
-    _latest=$(go list -m -json github.com/mvanhorn/cli-printing-press/v4@latest 2>/dev/null | sed -nE 's/^[[:space:]]*"Version":[[:space:]]*"v?([^"]+)".*/\1/p' | head -n 1)
-  fi
-
-  # Currency floor: the lowest release still considered safe to generate with,
-  # published out-of-band so maintainers can raise it without a binary or skill
-  # release. Fetched here (throttled by the TTL above) and cached for the
-  # always-run enforcement gate below.
   _min_supported=""
   _min_reason=""
-  if command -v curl >/dev/null 2>&1; then
-    _floor_doc=$(curl -fsSL --max-time 5 \
-      https://raw.githubusercontent.com/mvanhorn/cli-printing-press/main/supported-versions.txt 2>/dev/null || true)
-    if [ -n "$_floor_doc" ]; then
-      _min_supported=$(printf '%s\n' "$_floor_doc" | sed -nE 's/^min_supported=//p' | head -n 1)
-      _min_reason=$(printf '%s\n' "$_floor_doc" | sed -nE 's/^reason=//p' | head -n 1)
-    fi
+  if [ -f "$_scope_dir/supported-versions.txt" ]; then
+    _min_supported=$(sed -nE 's/^min_supported=//p' "$_scope_dir/supported-versions.txt" 2>/dev/null | head -n 1)
+    _min_reason=$(sed -nE 's/^reason=//p' "$_scope_dir/supported-versions.txt" 2>/dev/null | head -n 1)
   fi
-
-  PP_SEMVER_A="$_installed"
-  PP_SEMVER_B="$_latest"
-  if [ -n "$_installed" ] && [ -n "$_latest" ] && _semver_lt; then
-    # Marker for the skill prose below to detect and offer an interactive upgrade.
-    # The skill reads PRESS_UPGRADE_AVAILABLE / PRESS_UPGRADE_INSTALLED from this output.
-    echo ""
-    echo "[upgrade-available] printing-press v$_latest is available (you have v$_installed)"
-    echo "PRESS_UPGRADE_AVAILABLE=$_latest"
-    echo "PRESS_UPGRADE_INSTALLED=$_installed"
-    echo ""
-  fi
-
-  printf "last_check=%s\nlatest=%s\nmode=standalone\nmin_supported=%s\nreason=%s\n" \
-    "$_now_ts" "${_latest:-$_installed}" "$_min_supported" "$_min_reason" > "$PRESS_VERCHECK_FILE" 2>/dev/null || true
-fi
-
-# --- Currency-floor enforcement (standalone, every run, fail-open) ---
-# The floor *fetch* above is throttled to once per TTL, but enforcement must run
-# every invocation: a fresh cache must never let a stale binary keep generating
-# CLIs with since-fixed bugs. Compare the always-fresh installed version against
-# the cached floor; the network is never touched here. Only enforce a floor that
-# is itself <= latest, so a typo'd or tampered floor above the newest release
-# cannot brick every install.
-if [ "$_press_repo" != "true" ] && [ -f "$PRESS_VERCHECK_FILE" ]; then
-  _floor_min=$(sed -nE 's/^min_supported=//p' "$PRESS_VERCHECK_FILE" 2>/dev/null | head -n 1)
-  _floor_latest=$(sed -nE 's/^latest=//p' "$PRESS_VERCHECK_FILE" 2>/dev/null | head -n 1)
-  _floor_reason=$(sed -nE 's/^reason=//p' "$PRESS_VERCHECK_FILE" 2>/dev/null | head -n 1)
   _floor_installed=$("$PRINTING_PRESS_BIN" version --json 2>/dev/null | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
-  if [ -n "$_floor_min" ] && [ -n "$_floor_installed" ] && [ -n "$_floor_latest" ] &&
-     PP_SEMVER_A="$_floor_installed" PP_SEMVER_B="$_floor_min" _semver_lt &&
-     ! PP_SEMVER_A="$_floor_latest" PP_SEMVER_B="$_floor_min" _semver_lt; then
+  if [ -n "$_min_supported" ] && [ -n "$_floor_installed" ] &&
+     PP_SEMVER_A="$_floor_installed" PP_SEMVER_B="$_min_supported" _semver_lt; then
     echo ""
-    echo "[upgrade-required] printing-press v$_floor_min is the minimum supported version (you have v$_floor_installed)"
-    echo "PRESS_REQUIRED_MIN=$_floor_min"
+    echo "[upgrade-required] printing-press v$_min_supported is the minimum supported version (you have v$_floor_installed)"
+    echo "PRESS_REQUIRED_MIN=$_min_supported"
     echo "PRESS_REQUIRED_INSTALLED=$_floor_installed"
-    echo "PRESS_REQUIRED_REASON=$_floor_reason"
+    echo "PRESS_REQUIRED_REASON=$_min_reason"
     echo ""
   fi
 fi
@@ -580,7 +515,7 @@ CODEX_CONSECUTIVE_FAILURES=0
 
 **MANDATORY: Read and apply [references/setup-checks.md](../references/setup-checks.md) immediately after the setup contract bash block runs, before any other action.** It handles the contract output signals: `[setup-error]` (refuse to run, surface the install instructions), optional `[local-binary-stale]` / `[local-binary-rebuilt]` repo-mode rebuild markers, `[go-toolchain-old]` / `[low-disk]` advisories, `[repo-upgrade-available]` (interactive `AskUserQuestion` prompt + optional repo pull), `PRESS_REPO_MODE=<true|false>` plus the targeted global open-agent-skills freshness check, `[binary-below-min]` (hard stop when the binary is below `min-binary-version` — every run, including a fresh `.version-check` cache; no skip), `[skill-stale]` (hard stop if the running skill is older than this binary — no skip), `[upgrade-required]` (hard gate below the published currency floor — interactive upgrade-or-abort, no skip), `[upgrade-available]` (interactive `AskUserQuestion` prompt + optional standalone binary upgrade), `[browser-tools-missing]` (interactive `AskUserQuestion` prompt + optional install of browser-use and/or agent-browser), and the `PRINTING_PRESS_BIN=<abs-path>` marker plus optional `[binary-shadow]` warning (capture the path; use it for every subsequent generator invocation). Skipping the reference will cause the skill to proceed with a missing or out-of-date binary, run with stale global skill text when the session is managed by open-agent-skills, hit a mid-flight install prompt if browser-sniff is later needed, or invoke the wrong binary because a stale global or the public-library installer on `PATH` shadowed the local build. Do not skip.
 
-**Absolute-path rule.** The preflight contract always emits `PRINTING_PRESS_BIN=<absolute path>` to stdout. Capture this value and substitute it (the resolved absolute path, not the literal `$PRINTING_PRESS_BIN` token) for every subsequent `cli-printing-press ...` invocation in this skill, references, and any sub-skill you delegate to. The `export PATH=...` line inside the contract only affects the single Bash tool call it runs in; later Bash tool calls open fresh shells and resolve bare `cli-printing-press` against the user's default `PATH`, where a stale globally-installed binary (`$HOME/go/bin/cli-printing-press`, Homebrew copy, etc.) will silently shadow the local build the preflight just chose. Bash code examples below are written `cli-printing-press generate ...` for readability — replace `cli-printing-press` with the captured absolute path each time you actually run one.
+**Absolute-path rule.** The preflight contract always emits `PRINTING_PRESS_BIN=<absolute path>` to stdout. Capture this value and substitute it (the resolved absolute path, not the literal `$PRINTING_PRESS_BIN` token) for every subsequent `cli-printing-press ...` invocation in this skill, references, and any sub-skill you delegate to. Never mutate `PATH` to prepend a repository root; subsequent Bash tool calls open fresh shells and resolve bare `cli-printing-press` against the user's default `PATH`, where a stale globally-installed binary (`$HOME/go/bin/cli-printing-press`, Homebrew copy, etc.) will silently shadow the local build the preflight just chose. Bash code examples below are written `cli-printing-press generate ...` for readability — replace `cli-printing-press` with the captured absolute path each time you actually run one.
 
 Only after preflight completes successfully (no `[setup-error]`; no `[binary-below-min]`; no `[skill-stale]`; no `[upgrade-required]` left unresolved — the user either upgraded or the run was aborted; no global skill update that requires restart; any `[repo-upgrade-available]`, `[upgrade-available]`, or `[browser-tools-missing]` was offered to the user; `PRINTING_PRESS_BIN` is captured) should you proceed to the orientation and briefing flow in [references/run-resolution.md](../references/run-resolution.md).
 
